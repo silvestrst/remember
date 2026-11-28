@@ -1,3 +1,4 @@
 # calendar
 
-Constraints: [SYS-05](../../requirements.md)
+Constraints:
+- [SYS-05](../../requirements.md)

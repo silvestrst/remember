@@ -9,7 +9,7 @@ Definitions:
   - a table row whose first cell is an ID, in any requirements.md
   - the "# DEC-NNN: title" heading of docs/decisions/NNN-*.md
 Citations:
-  - markdown links whose text is "ID" or "ID: title"
+  - markdown links whose text is "ID", or for a decision "ID: title" (title must match its heading)
   - bare IDs with a known prefix in markdown prose (an error: cite as a link)
   - IDs in ```mermaid blocks and .d2 files (bare is fine there)
   - "verifies ID[, ID...]" tags in any other file
@@ -28,12 +28,12 @@ from pathlib import Path
 
 ID = r"[A-Z][A-Z0-9]*-\d+"
 ID_RE = re.compile(rf"(?<![\w-])({ID})(?![\w-])")
-ID_TEXT_RE = re.compile(rf"^\s*({ID})\s*(?::.*)?$", re.S)
+ID_TEXT_RE = re.compile(rf"^\s*({ID})\s*(?::\s*(.*?))?\s*$", re.S)
 LINK_RE = re.compile(r"(!?)\[([^\]]*)\]\(\s*<?([^)\s>]*)>?(?:\s+\"[^\"]*\")?\s*\)")
 VERIFIES_RE = re.compile(rf"\bverifies\s+({ID}(?:\s*,\s*{ID})*)")
 DEF_ROW_RE = re.compile(rf"^\s*\|\s*({ID})\s*\|")
 DEC_FILE_RE = re.compile(r"^docs/decisions/(\d+)-[^/]+\.md$")
-DEC_HEADING_RE = re.compile(r"^#\s+DEC-(\d+)\s*:\s*\S")
+DEC_HEADING_RE = re.compile(r"^#\s+DEC-(\d+)\s*:\s*(\S.*?)\s*$")
 STATUS_RE = re.compile(r"^\s*(?:[-*]\s+)?\*{0,2}Status:\*{0,2}\s*(.*?)\s*$", re.I)
 SUPERSEDED_RE = re.compile(r"^superseded by\s+\[?(DEC-\d+)\b", re.I)
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*([\w+-]*)")
@@ -56,9 +56,10 @@ class Diag:
 
 
 class Cite:
-    def __init__(self, ident, path, line, kind, target=None):
-        # kind: link | bare | diagram | verifies
+    def __init__(self, ident, path, line, kind, target=None, title=None):
+        # kind: link | bare | diagram | verifies; title: the "ID: title" text of a link, if any
         self.id, self.path, self.line, self.kind, self.target = ident, path, line, kind, target
+        self.title = title
 
 
 def skipped(rel):
@@ -174,6 +175,7 @@ def check(root):
     diags = []
     defs = {}  # id -> [(path, line)]
     decisions = {}  # DEC id -> status text
+    titles = {}  # DEC id -> heading title
     raw = []  # (path, line, text, kind, def_id)
     cites = []
     links = []  # (path, line, target)
@@ -211,6 +213,7 @@ def check(root):
                             err(rel, n, f"{ident} doesn't match the file number {dec_file.group(1)}")
                         defs.setdefault(ident, []).append((rel, n))
                         decisions[ident] = None
+                        titles[ident] = m.group(2)
                         dec_file_id = ident
                     continue
                 if kind == "prose" and dec_file and status is None:
@@ -252,7 +255,7 @@ def check(root):
                 links.append((rel, n, target))
                 idm = ID_TEXT_RE.match(text)
                 if idm and not m.group(1):
-                    cites.append(Cite(idm.group(1), rel, n, "link", target))
+                    cites.append(Cite(idm.group(1), rel, n, "link", target, idm.group(2)))
                     return " " * len(m.group(0))
                 return "[" + text + "]" + " " * (len(m.group(0)) - len(text) - 2)
             rest = LINK_RE.sub(blank_link, line)
@@ -285,6 +288,11 @@ def check(root):
                 target = c.path
             if target != home:
                 err(c.path, c.line, f"link for {c.id} should point to {home}")
+            if c.title is not None:
+                if c.id not in titles:
+                    err(c.path, c.line, f"only decisions have titles: cite {c.id} as [{c.id}](...)")
+                elif c.title != titles[c.id]:
+                    err(c.path, c.line, f'link title for {c.id} should be "{titles[c.id]}"')
         sup = decisions.get(c.id)
         if sup and sup != "accepted" and not c.path.startswith("docs/decisions/"):
             err(c.path, c.line, f"{c.id} is superseded by {sup}: cite the decision that replaced it")

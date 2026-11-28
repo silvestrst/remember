@@ -38,7 +38,9 @@ BASE = {
     "docs/features/log/requirements.md": """
         # log
 
-        Constraints: [SYS-01](../../requirements.md), [DEC-001](../../decisions/001-first.md)
+        Constraints:
+        - [SYS-01](../../requirements.md)
+        - [DEC-001: First decision](../../decisions/001-first.md)
 
         | ID | Requirement | Why |
         |---|---|---|
@@ -122,6 +124,16 @@ class TraceTest(unittest.TestCase):
         root = self.tree({"docs/roadmap.md": "# Roadmap\n\nSee SYS-01 for details.\n"})
         self.assert_error(root, "bare ID SYS-01")
 
+    def test_decision_link_title_must_match_heading(self):
+        root = self.tree({"docs/features/x/requirements.md":
+                          "# x\n\nConstraints:\n- [DEC-001: Old name](../../decisions/001-first.md)\n"})
+        self.assert_error(root, 'link title for DEC-001 should be "First decision"')
+
+    def test_only_decisions_have_titles(self):
+        root = self.tree({"docs/features/x/requirements.md":
+                          "# x\n\nConstraints:\n- [SYS-01: Record taps](../../requirements.md)\n"})
+        self.assert_error(root, "only decisions have titles: cite SYS-01 as [SYS-01](...)")
+
     def test_broken_link(self):
         root = self.tree({"docs/roadmap.md": "# Roadmap\n\n[missing](features/nope/requirements.md)\n"})
         self.assert_error(root, "broken link: features/nope/requirements.md")
@@ -133,7 +145,7 @@ class TraceTest(unittest.TestCase):
         })
         res = self.check(root)
         self.assertEqual(res.returncode, 1)
-        self.assertIn("docs/features/log/requirements.md:3: error: DEC-001 is superseded by DEC-002", res.stdout)
+        self.assertIn("docs/features/log/requirements.md:5: error: DEC-001 is superseded by DEC-002", res.stdout)
         self.assertNotIn("docs/decisions/002-second.md", res.stdout)  # decisions may cite history
 
     def test_decision_file_number_mismatch(self):

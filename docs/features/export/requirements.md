@@ -1,3 +1,4 @@
 # export
 
-Constraints: [SYS-06](../../requirements.md)
+Constraints:
+- [SYS-06](../../requirements.md)

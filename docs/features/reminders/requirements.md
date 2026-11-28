@@ -1,3 +1,4 @@
 # reminders
 
-Constraints: [SYS-08](../../requirements.md)
+Constraints:
+- [SYS-08](../../requirements.md)
