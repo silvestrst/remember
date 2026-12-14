@@ -5,7 +5,8 @@
 - A Rust core ([core/](../core/design.md)) holds the logic and storage. Native UIs call it: Android ([android/](../android/design.md)) first, iOS later.
 - All data stays on the phone. There is no server and no account.
 - In M2, coin-cell physical buttons send presses to mains-powered hubs, and the app syncs from a hub when it's opened.
-- Requirements, decisions, features and tests are linked, and `scripts/trace check` enforces the links.
+- System requirements, decisions and this doc are read in every design session. Feature requirements and component designs must comply with them, and the `design-review` skill checks that. Nothing links to them from below.
+- The only links that trace down to code: each component design lists the feature requirements it implements, and tests verify feature criteria. `scripts/trace check` enforces them.
 
 ## Diagram
 Dashed parts aren't built yet: iOS comes later, devices come in M2.

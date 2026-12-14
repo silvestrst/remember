@@ -1,4 +1,4 @@
 # reminders
 
-Constraints:
-- [SYS-08](../../requirements.md)
+## Introduction
+Get a reminder when an action with a reminder time hasn't been recorded by that time of day.

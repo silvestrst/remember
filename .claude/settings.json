@@ -1,4 +1,12 @@
 {
+  "permissions": {
+    "allow": [
+      "Bash(scripts/trace check *)",
+      "Bash(python3 scripts/trace_test.py)",
+      "Bash(sed -i 's/read it and the feature requirements it lists under `## Features`\\\\.$/read it and the feature requirements it lists under `## Features`, if any./' core/AGENTS.md android/AGENTS.md)",
+      "Bash(sed -i 's|\\\\[docs/roadmap.md\\\\]\\(docs/roadmap.md\\): committed milestones, as lists of features\\\\.|[docs/roadmap.md]\\(docs/roadmap.md\\): committed milestones, each with its foundations and features.|' AGENTS.md)"
+    ]
+  },
   "hooks": {
     "PostToolUse": [
       {
@@ -22,11 +30,6 @@
           }
         ]
       }
-    ]
-  },
-  "permissions": {
-    "allow": [
-      "Bash(scripts/trace check *)"
     ]
   }
 }

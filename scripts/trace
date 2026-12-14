@@ -1,344 +1,111 @@
 #!/usr/bin/env python3
-"""Traceability tooling for this repo. Python 3 standard library only.
+"""Traces components to the features they implement. Python 3 standard library only.
 
-  scripts/trace check           check IDs, links and diagrams; exits 1 on errors
+  scripts/trace check           check the trace; exits 1 on errors
   scripts/trace check --hook    the same, as a Claude Code / Codex hook (hook JSON on stdin)
-  scripts/trace diagrams        render D2 diagrams under docs/ to SVG (needs d2 with TALA)
 
-Definitions:
-  - a table row whose first cell is an ID, in any requirements.md
-  - the "# DEC-NNN: title" heading of docs/decisions/NNN-*.md
-Citations:
-  - markdown links whose text is "ID", or for a decision "ID: title" (title must match its heading)
-  - bare IDs with a known prefix in markdown prose (an error: cite as a link)
-  - IDs in ```mermaid blocks and .d2 files (bare is fine there)
-  - "verifies ID[, ID...]" tags in any other file
-Ignored: every README.md, docs/ideas.md, *.svg, tool folders, scripts/, build output.
+Checks:
+  - features a component design.md lists must exist, with each requirement named by "### Requirement N":
+      - [feature](../docs/features/<name>/requirements.md): ALL | 1, 3 | ALL EXCEPT 2
+    (a design may list none: a foundation comes before any feature)
+  - criteria ("N. ID: ..." items in docs/features/*/requirements.md) have unique IDs
+  - every "verifies ID" tag in code names a criterion; a criterion with no tag is a warning
 """
 
 import argparse
-import hashlib
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
-ID = r"[A-Z][A-Z0-9]*-\d+"
-ID_RE = re.compile(rf"(?<![\w-])({ID})(?![\w-])")
-ID_TEXT_RE = re.compile(rf"^\s*({ID})\s*(?::\s*(.*?))?\s*$", re.S)
-LINK_RE = re.compile(r"(!?)\[([^\]]*)\]\(\s*<?([^)\s>]*)>?(?:\s+\"[^\"]*\")?\s*\)")
+ID = r"[A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)*-\d+"
+CRITERION_RE = re.compile(rf"^\s*\d+\.\s+({ID}):")
+REQUIREMENT_RE = re.compile(r"^###\s+Requirement\s+(\d+)\b")
+REFERENCE_RE = re.compile(r"^\s*[-*]\s+\[[^\]]*\]\(([^)\s#]+)[^)]*\)(.*)$")
+FEATURE_RE = re.compile(r"^docs/features/([^/]+)/requirements\.md$")
+NUMS = r"\d+(?:\s*,\s*\d+)*"
+SCOPE_RE = re.compile(rf"^:\s*(?:ALL|ALL\s+EXCEPT\s+({NUMS})|({NUMS}))\s*$")
 VERIFIES_RE = re.compile(rf"\bverifies\s+({ID}(?:\s*,\s*{ID})*)")
-DEF_ROW_RE = re.compile(rf"^\s*\|\s*({ID})\s*\|")
-DEC_FILE_RE = re.compile(r"^docs/decisions/(\d+)-[^/]+\.md$")
-DEC_HEADING_RE = re.compile(r"^#\s+DEC-(\d+)\s*:\s*(\S.*?)\s*$")
-STATUS_RE = re.compile(r"^\s*(?:[-*]\s+)?\*{0,2}Status:\*{0,2}\s*(.*?)\s*$", re.I)
-SUPERSEDED_RE = re.compile(r"^superseded by\s+\[?(DEC-\d+)\b", re.I)
-FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*([\w+-]*)")
-INLINE_CODE_RE = re.compile(r"(`+)(.+?)\1")
-D2_IMPORT_RE = re.compile(r'@"([^"]+)"|@([A-Za-z0-9_./-]+)')
-SVG_HASH_RE = re.compile(r"<!-- d2-sources-sha256: ([0-9a-f]{64}) -->")
-
-TOP_SKIP = {".git", ".agents", ".claude", ".codex", ".githooks", ".gitnexus", "scripts"}
-ANY_SKIP = {".git", "target", "build", ".gradle", "node_modules", "__pycache__"}
-SYSTEM_REQS = "docs/requirements.md"
-LAYOUT = "tala"
+SKIP = {".git", ".agents", ".claude", ".codex", ".githooks", ".gitnexus", "scripts",
+        "target", "build", ".gradle", "node_modules", "__pycache__"}
 
 
-class Diag:
-    def __init__(self, level, path, line, msg):
-        self.level, self.path, self.line, self.msg = level, path, line, msg
-
-    def __str__(self):
-        return f"{self.path}:{self.line}: {self.level}: {self.msg}"
-
-
-class Cite:
-    def __init__(self, ident, path, line, kind, target=None, title=None):
-        # kind: link | bare | diagram | verifies; title: the "ID: title" text of a link, if any
-        self.id, self.path, self.line, self.kind, self.target = ident, path, line, kind, target
-        self.title = title
-
-
-def skipped(rel):
-    parts = rel.split("/")
-    return (
-        parts[0] in TOP_SKIP
-        or any(p in ANY_SKIP for p in parts)
-        or parts[-1] == "README.md"
-        or rel == "docs/ideas.md"
-        or rel.endswith(".svg")
-    )
-
-
-def list_files(root):
-    try:
-        top = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
-        if Path(top).resolve() == root.resolve():
-            out = subprocess.run(
-                ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                capture_output=True, check=True,
-            ).stdout.decode()
-            rels = {p for p in out.split("\0") if p}
-            return sorted(p for p in rels if not skipped(p) and (root / p).is_file() and not (root / p).is_symlink())
-    except (OSError, subprocess.CalledProcessError):
-        pass
-    rels = []
+def files(root):
     for dirpath, dirnames, filenames in os.walk(root):
-        rel_dir = Path(dirpath).relative_to(root).as_posix()
-        rel_dir = "" if rel_dir == "." else rel_dir + "/"
-        dirnames[:] = [d for d in dirnames if not skipped(rel_dir + d) and not os.path.islink(os.path.join(dirpath, d))]
-        rels += [rel_dir + f for f in filenames if not skipped(rel_dir + f)]
-    return sorted(rels)
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP)
+        for name in sorted(filenames):
+            yield Path(dirpath, name).relative_to(root).as_posix()
 
 
-def read_text(path):
+def lines(path):
     try:
         if path.stat().st_size > 2_000_000:
-            return None
-        return path.read_text(encoding="utf-8")
+            return []
+        return path.read_text(encoding="utf-8").splitlines()
     except (UnicodeDecodeError, OSError):
-        return None
-
-
-def markdown_lines(text):
-    """Yield (lineno, text, kind): kind is 'prose' or 'mermaid'. Other code is blanked."""
-    fence = None  # (char, length, lang)
-    for n, line in enumerate(text.splitlines(), 1):
-        m = FENCE_RE.match(line)
-        if fence is None:
-            if m:
-                fence = (m.group(1)[0], len(m.group(1)), m.group(2).lower())
-                continue
-            yield n, INLINE_CODE_RE.sub(lambda c: " " * len(c.group(0)), line), "prose"
-        else:
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1] and not m.group(2):
-                fence = None
-                continue
-            if fence[2] == "mermaid":
-                yield n, line, "mermaid"
-
-
-def resolve(rel_from, target):
-    """Repo-relative posix path of a relative link target, or None if not a local link."""
-    target = target.split("#", 1)[0]
-    if not target or re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I):
-        return None
-    base = "" if target.startswith("/") else os.path.dirname(rel_from)
-    return os.path.normpath(os.path.join(base, target.lstrip("/"))).replace(os.sep, "/")
-
-
-def d2_imports(root, rel):
-    """Repo-relative paths of the .d2 files that rel imports (only ones that exist)."""
-    text = read_text(root / rel) or ""
-    found = []
-    for m in D2_IMPORT_RE.finditer(text):
-        name = m.group(1) or m.group(2)
-        cand = os.path.normpath(os.path.join(os.path.dirname(rel), name)).replace(os.sep, "/")
-        if not cand.endswith(".d2"):
-            cand += ".d2"
-        if (root / cand).is_file() and cand != rel:
-            found.append(cand)
-    return found
-
-
-def d2_sources_hash(root, rel):
-    """sha256 over a diagram and, recursively, everything it imports."""
-    seen, order, todo = set(), [], [rel]
-    while todo:
-        cur = todo.pop()
-        if cur in seen:
-            continue
-        seen.add(cur)
-        order.append(cur)
-        todo.extend(d2_imports(root, cur))
-    h = hashlib.sha256()
-    for cur in [rel] + sorted(order[1:]):
-        h.update(cur.encode() + b"\0" + (root / cur).read_bytes() + b"\0")
-    return h.hexdigest()
-
-
-def d2_diagrams(root, files):
-    """Diagram sources: .d2 files under docs/ that no other .d2 imports."""
-    d2s = [f for f in files if f.endswith(".d2") and f.startswith("docs/")]
-    imported = {imp for f in d2s for imp in d2_imports(root, f)}
-    return [f for f in d2s if f not in imported]
+        return []
 
 
 def check(root):
-    files = list_files(root)
-    diags = []
-    defs = {}  # id -> [(path, line)]
-    decisions = {}  # DEC id -> status text
-    titles = {}  # DEC id -> heading title
-    raw = []  # (path, line, text, kind, def_id)
-    cites = []
-    links = []  # (path, line, target)
+    diags = []  # (path, line, level, message)
+    criteria = {}  # ID -> (path, line)
+    requirements = {}  # feature requirements.md -> its requirement numbers
+    designs, tags = [], []  # tags: (path, line, ID)
 
-    def err(path, line, msg):
-        diags.append(Diag("error", path, line, msg))
-
-    # Pass 1: definitions, decision files, and the lines to scan.
-    for rel in files:
-        text = read_text(root / rel)
-        if text is None:
-            continue
-        if rel.endswith(".md"):
-            is_req = rel.endswith("requirements.md")
-            dec_file = DEC_FILE_RE.match(rel)
-            dec_file_id = None
-            heading_done = False
-            status = None
-            for n, line, kind in markdown_lines(text):
-                def_id = None
-                if kind == "prose" and is_req:
-                    m = DEF_ROW_RE.match(line)
-                    if m:
-                        def_id = m.group(1)
-                        defs.setdefault(def_id, []).append((rel, n))
-                        line = line[m.end():]
-                if kind == "prose" and dec_file and not heading_done and line.startswith("#"):
-                    heading_done = True
-                    m = DEC_HEADING_RE.match(line)
-                    if not m:
-                        err(rel, n, 'decision files start with "# DEC-NNN: title"')
+    for rel in files(root):
+        if FEATURE_RE.match(rel):
+            requirements[rel] = set()
+            for n, line in enumerate(lines(root / rel), 1):
+                if m := REQUIREMENT_RE.match(line):
+                    requirements[rel].add(int(m.group(1)))
+                elif m := CRITERION_RE.match(line):
+                    if m.group(1) in criteria:
+                        first = criteria[m.group(1)]
+                        diags.append((rel, n, "error", f"duplicate criterion {m.group(1)} (first at {first[0]}:{first[1]})"))
                     else:
-                        ident = f"DEC-{m.group(1)}"
-                        if m.group(1) != dec_file.group(1):
-                            err(rel, n, f"{ident} doesn't match the file number {dec_file.group(1)}")
-                        defs.setdefault(ident, []).append((rel, n))
-                        decisions[ident] = None
-                        titles[ident] = m.group(2)
-                        dec_file_id = ident
-                    continue
-                if kind == "prose" and dec_file and status is None:
-                    m = STATUS_RE.match(line)
-                    if m:
-                        status = (n, m.group(1))
-                raw.append((rel, n, line, kind))
-            if dec_file:
-                if not heading_done:
-                    err(rel, 1, 'decision files start with "# DEC-NNN: title"')
-                elif status is None:
-                    err(rel, 1, "decision has no Status line (accepted, or superseded by DEC-nnn)")
-                elif dec_file_id:
-                    sline, stext = status
-                    plain = re.sub(r"[*_]", "", stext).strip()
-                    sup = SUPERSEDED_RE.match(plain)
-                    if plain.lower() == "accepted":
-                        decisions[dec_file_id] = "accepted"
-                    elif sup:
-                        decisions[dec_file_id] = sup.group(1)
-                    else:
-                        err(rel, sline, f'invalid Status "{stext}": use accepted, or superseded by [DEC-nnn](...)')
-        elif rel.endswith(".d2"):
-            for n, line in enumerate(text.splitlines(), 1):
-                raw.append((rel, n, line, "diagram"))
-        else:
-            for n, line in enumerate(text.splitlines(), 1):
+                        criteria[m.group(1)] = (rel, n)
+        elif rel.endswith("/design.md") and not rel.startswith("docs/"):
+            designs.append(rel)
+        elif not rel.endswith(".md"):
+            for n, line in enumerate(lines(root / rel), 1):
                 for m in VERIFIES_RE.finditer(line):
-                    for ident in re.split(r"\s*,\s*", m.group(1)):
-                        cites.append(Cite(ident, rel, n, "verifies"))
+                    tags += [(rel, n, ident) for ident in re.split(r"\s*,\s*", m.group(1))]
 
-    known = {"SYS", "DEC"} | {i.rsplit("-", 1)[0] for i in defs}
+    for rel in designs:
+        for n, line in enumerate(lines(root / rel), 1):
+            m = REFERENCE_RE.match(line)
+            target = os.path.normpath(os.path.join(os.path.dirname(rel), m.group(1))).replace(os.sep, "/") if m else ""
+            feature = FEATURE_RE.match(target)
+            if not feature:
+                continue
+            name = feature.group(1)
+            scope = SCOPE_RE.match(m.group(2).strip())
+            if target not in requirements:
+                diags.append((rel, n, "error", f"no such feature: {name}"))
+            elif not scope:
+                diags.append((rel, n, "error", f'say which requirements of {name} this implements: ": ALL", ": 1, 3" or ": ALL EXCEPT 2"'))
+            else:
+                for num in re.findall(r"\d+", scope.group(1) or scope.group(2) or ""):
+                    if int(num) not in requirements[target]:
+                        diags.append((rel, n, "error", f"{name} has no Requirement {num}"))
 
-    # Pass 2: citations and links.
-    for rel, n, line, kind in raw:
-        if kind == "prose":
-            def blank_link(m):
-                text, target = m.group(2), m.group(3)
-                links.append((rel, n, target))
-                idm = ID_TEXT_RE.match(text)
-                if idm and not m.group(1):
-                    cites.append(Cite(idm.group(1), rel, n, "link", target, idm.group(2)))
-                    return " " * len(m.group(0))
-                return "[" + text + "]" + " " * (len(m.group(0)) - len(text) - 2)
-            rest = LINK_RE.sub(blank_link, line)
-            for m in ID_RE.finditer(rest):
-                if m.group(1).rsplit("-", 1)[0] in known:
-                    cites.append(Cite(m.group(1), rel, n, "bare"))
-        else:  # mermaid or d2
-            for m in ID_RE.finditer(line):
-                if m.group(1).rsplit("-", 1)[0] in known:
-                    cites.append(Cite(m.group(1), rel, n, "diagram"))
+    for rel, n, ident in tags:
+        if ident not in criteria:
+            diags.append((rel, n, "error", f"{ident} is not a feature criterion"))
+    verified = {ident for _, _, ident in tags}
+    for ident, (rel, n) in criteria.items():
+        if ident not in verified:
+            diags.append((rel, n, "warning", f"{ident} has no `verifies` tag in any test"))
 
-    # Duplicates.
-    for ident, places in defs.items():
-        for path, line in places[1:]:
-            first = places[0]
-            err(path, line, f"duplicate ID {ident} (first defined at {first[0]}:{first[1]})")
-
-    # Citations.
-    for c in cites:
-        prefix = c.id.rsplit("-", 1)[0]
-        if c.id not in defs:
-            err(c.path, c.line, f"{c.id} is not defined")
-            continue
-        home = defs[c.id][0][0]
-        if c.kind == "bare":
-            err(c.path, c.line, f"bare ID {c.id}: cite it as a link to {home}")
-        if c.kind == "link":
-            target = resolve(c.path, c.target)
-            if target is None and c.target.startswith("#"):
-                target = c.path
-            if target != home:
-                err(c.path, c.line, f"link for {c.id} should point to {home}")
-            if c.title is not None:
-                if c.id not in titles:
-                    err(c.path, c.line, f"only decisions have titles: cite {c.id} as [{c.id}](...)")
-                elif c.title != titles[c.id]:
-                    err(c.path, c.line, f'link title for {c.id} should be "{titles[c.id]}"')
-        sup = decisions.get(c.id)
-        if sup and sup != "accepted" and not c.path.startswith("docs/decisions/"):
-            err(c.path, c.line, f"{c.id} is superseded by {sup}: cite the decision that replaced it")
-        is_component_doc = c.path.endswith(".md") and "/" in c.path and not c.path.startswith("docs/")
-        if is_component_doc and prefix in ("SYS", "DEC"):
-            err(c.path, c.line, f"component docs cite features, not {c.id}: link the feature that relies on it")
-
-    # Superseded-by targets must be decisions.
-    for ident, sup in decisions.items():
-        if sup and sup != "accepted" and sup not in decisions:
-            path, line = defs[ident][0]
-            err(path, line, f"{ident} is superseded by {sup}, which doesn't exist")
-
-    # Broken relative links.
-    for rel, n, target in links:
-        dest = resolve(rel, target)
-        if dest is not None and (dest.startswith("../") or not (root / dest).exists()):
-            err(rel, n, f"broken link: {target}")
-
-    # D2 diagrams must have an up-to-date SVG.
-    for rel in d2_diagrams(root, files):
-        svg = root / (rel[:-3] + ".svg")
-        stamp = SVG_HASH_RE.findall(svg.read_text(encoding="utf-8", errors="replace")) if svg.is_file() else []
-        if not stamp:
-            err(rel, 1, "diagram not rendered: run scripts/trace diagrams")
-        elif stamp[-1] != d2_sources_hash(root, rel):
-            err(rel, 1, "rendered SVG is out of date: run scripts/trace diagrams")
-
-    # Feature and component criteria need a test that verifies them.
-    verified = {c.id for c in cites if c.kind == "verifies"}
-    for ident, places in defs.items():
-        path, line = places[0]
-        if path.endswith("requirements.md") and path != SYSTEM_REQS and ident not in verified:
-            diags.append(Diag("warning", path, line, f"{ident} has no `verifies` tag in any test"))
-
-    diags.sort(key=lambda d: (d.path, d.line, d.level, d.msg))
-    return diags
+    return [f"{p}:{n}: {level}: {msg}" for p, n, level, msg in sorted(diags)]
 
 
 def run_check(root, hook):
     diags = check(root)
-    errors = [d for d in diags if d.level == "error"]
+    errors = [d for d in diags if ": error: " in d]
     if not hook:
-        for d in diags:
-            print(d)
-        print(f"trace check: {len(errors)} errors, {len(diags) - len(errors)} warnings")
+        print("\n".join(diags + [f"trace check: {len(errors)} errors, {len(diags) - len(errors)} warnings"]))
         return 1 if errors else 0
 
     try:
@@ -349,7 +116,7 @@ def run_check(root, hook):
         event = {}
     if not errors:
         return 0
-    report = f"scripts/trace check found {len(errors)} error(s):\n" + "\n".join(str(d) for d in errors)
+    report = f"scripts/trace check found {len(errors)} error(s):\n" + "\n".join(errors)
     name = event.get("hook_event_name") or "PostToolUse"
     if name in ("Stop", "SubagentStop"):
         if event.get("stop_hook_active"):
@@ -361,45 +128,15 @@ def run_check(root, hook):
     return 0
 
 
-def run_diagrams(root):
-    d2 = shutil.which("d2")
-    if not d2:
-        print("trace diagrams: d2 not found. Install D2 (with TALA) to render diagrams.", file=sys.stderr)
-        return 1
-    layouts = subprocess.run([d2, "layout"], capture_output=True, text=True)
-    if not re.search(rf"^{LAYOUT}\b", layouts.stdout + layouts.stderr, re.M):
-        print(f"trace diagrams: this d2 has no {LAYOUT} layout; not rendering (no fallback).", file=sys.stderr)
-        return 1
-    diagrams = d2_diagrams(root, list_files(root))
-    if not diagrams:
-        print("trace diagrams: no D2 diagrams under docs/")
-        return 0
-    for rel in diagrams:
-        out = root / (rel[:-3] + ".svg")
-        res = subprocess.run([d2, f"--layout={LAYOUT}", str(root / rel), str(out)], capture_output=True, text=True)
-        if res.returncode != 0:
-            print(f"trace diagrams: rendering {rel} failed:\n{res.stderr.strip()}", file=sys.stderr)
-            return 1
-        svg = out.read_text(encoding="utf-8")
-        svg = SVG_HASH_RE.sub("", svg).rstrip() + f"\n<!-- d2-sources-sha256: {d2_sources_hash(root, rel)} -->\n"
-        out.write_text(svg, encoding="utf-8")
-        print(f"rendered {out.relative_to(root).as_posix()}")
-    return 0
-
-
 def main():
     parser = argparse.ArgumentParser(prog="scripts/trace", description=__doc__.split("\n\n")[0])
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="repo root (default: this script's repo)")
     sub = parser.add_subparsers(dest="mode", required=True)
-    p_check = sub.add_parser("check", help="check IDs, links and diagrams")
-    p_check.add_argument("--hook", action="store_true", help="run as an agent hook (reads hook JSON on stdin)")
-    sub.add_parser("diagrams", help="render D2 diagrams to SVG (needs d2 with TALA)")
+    sub.add_parser("check", help="check the trace").add_argument(
+        "--hook", action="store_true", help="run as an agent hook (reads hook JSON on stdin)")
     args = parser.parse_args()
-    root = args.root.resolve()
-    if args.mode == "check":
-        return run_check(root, args.hook)
-    return run_diagrams(root)
+    return run_check(args.root.resolve(), args.hook)
 
 
 if __name__ == "__main__":

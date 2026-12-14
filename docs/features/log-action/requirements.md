@@ -1,7 +1,13 @@
 # log-action
 
-Constraints:
-- [SYS-01](../../requirements.md), [SYS-02](../../requirements.md), [SYS-03](../../requirements.md), [SYS-12](../../requirements.md), [SYS-15](../../requirements.md)
-- [DEC-002: Rust core with native UIs](../../decisions/002-rust-core-native-uis.md)
-- [DEC-003: Data stays on the phone; no server or account](../../decisions/003-data-stays-on-phone.md)
-- [DEC-005: Use Crux for the core and UI shells](../../decisions/005-crux-core-and-shells.md)
+## Introduction
+Record an action, such as taking medication, with one tap, see which actions have been recorded today, and delete an entry recorded by mistake. Recorded entries survive the app closing and the phone restarting.
+
+## Requirements
+
+### Requirement 1: Tap an action to record it
+**User Story:** As a user with memory difficulties, I want to tap an action to record it, so that I can later check whether I've done it.
+
+#### Acceptance Criteria
+1. LOG-ACTION-01: THE app SHALL show each action on the main screen as a tappable icon.
+2. LOG-ACTION-02: WHEN the user taps an action icon THE app SHALL show that the tap was registered.

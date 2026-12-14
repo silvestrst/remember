@@ -1,6 +1,9 @@
 # Rust core design
 
-The core holds the app's logic and storage, and the native UIs call it. It's built out feature by feature, starting with the log-action walking skeleton.
+The core holds the app's logic and storage, and the native UIs call it. It starts with a foundation, then grows feature by feature.
 
-## Constraints
-- [log-action](../docs/features/log-action/requirements.md)
+## Foundation
+Not designed yet.
+
+## Features
+None designed yet. Only the system requirements, decisions and architecture as constraint.

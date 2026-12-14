@@ -1,6 +1,4 @@
 # log-from-button
 
-Constraints:
-- [SYS-09](../../requirements.md), [SYS-16](../../requirements.md), [SYS-19](../../requirements.md)
-- [DEC-001: Buttons communicate over Bluetooth Low Energy](../../decisions/001-ble-buttons.md)
-- [DEC-004: Hubs collect presses; the app syncs when opened](../../decisions/004-hubs-collect-presses.md)
+## Introduction
+Press a physical button to record its action, with the time of the press, even while the app is closed or hasn't been opened for weeks. Buttons keep working for months without maintenance.

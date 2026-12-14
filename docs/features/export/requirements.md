@@ -1,4 +1,4 @@
 # export
 
-Constraints:
-- [SYS-06](../../requirements.md)
+## Introduction
+Export every recorded entry, with its date and time, to a file.

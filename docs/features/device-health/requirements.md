@@ -1,4 +1,4 @@
 # device-health
 
-Constraints:
-- [SYS-11](../../requirements.md)
+## Introduction
+Get warned well before a physical button's battery runs out.

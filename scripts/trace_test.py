@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Tests for scripts/trace. Run: python3 scripts/trace_test.py"""
 
-import importlib.machinery
-import importlib.util
 import json
 import subprocess
 import sys
@@ -13,57 +11,36 @@ from pathlib import Path
 
 TRACE = Path(__file__).resolve().parent / "trace"
 
-_loader = importlib.machinery.SourceFileLoader("trace_script", str(TRACE))
-_spec = importlib.util.spec_from_loader("trace_script", _loader)
-trace = importlib.util.module_from_spec(_spec)
-_loader.exec_module(trace)
-
 # A small valid tree; tests copy it and break one thing.
 BASE = {
-    "docs/requirements.md": """
-        # System requirements
-        | ID | Requirement |
-        |---|---|
-        | SYS-01 | When the user taps an action, the system shall record it. |
-    """,
-    "docs/decisions/001-first.md": """
-        # DEC-001: First decision
-
-        - **Status:** accepted
-        - **Driven by:** [SYS-01](../requirements.md)
-
-        ## Decision
-        Something.
-    """,
     "docs/features/log/requirements.md": """
         # log
 
-        Constraints:
-        - [SYS-01](../../requirements.md)
-        - [DEC-001: First decision](../../decisions/001-first.md)
+        ## Introduction
+        Record an action with one tap.
 
-        | ID | Requirement | Why |
-        |---|---|---|
-        | LOG-01 | When the user taps an action, the core shall store it. | [SYS-01](../../requirements.md) |
-    """,
-    "docs/architecture.md": """
-        # Architecture
-        - [DEC-001: First decision](decisions/001-first.md)
+        ## Requirements
 
-        ```mermaid
-        flowchart LR
-          %% DEC-001
-          a --> b
-        ```
+        ### Requirement 1: Tap to record
+        **User Story:** As a user, I want to tap an action, so that it's recorded.
+
+        #### Acceptance Criteria
+        1. LOG-01: WHEN the user taps an action THE core SHALL store it.
+
+        ### Requirement 2: See today's actions
+        **User Story:** As a user, I want to see what I recorded today, so that I don't repeat it.
+
+        #### Acceptance Criteria
+        1. LOG-02: THE app SHALL show which actions have been recorded today.
     """,
     "core/design.md": """
         # Core design
 
-        ## Constraints
-        - [log](../docs/features/log/requirements.md)
+        ## Features
+        - [log](../docs/features/log/requirements.md): ALL
     """,
     "core/src/lib.rs": """
-        // verifies LOG-01
+        // verifies LOG-01, LOG-02
         fn test() {}
     """,
 }
@@ -71,8 +48,7 @@ BASE = {
 
 class TraceTest(unittest.TestCase):
     def tree(self, changes=None, drop=()):
-        files = dict(BASE)
-        files.update(changes or {})
+        files = {**BASE, **(changes or {})}
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -85,134 +61,83 @@ class TraceTest(unittest.TestCase):
         return root
 
     def run_trace(self, root, *args, stdin=None):
-        return subprocess.run(
-            [sys.executable, str(TRACE), "--root", str(root), *args],
-            input=stdin, capture_output=True, text=True,
-        )
+        return subprocess.run([sys.executable, str(TRACE), "--root", str(root), *args],
+                              input=stdin, capture_output=True, text=True)
 
     def check(self, root):
         return self.run_trace(root, "check")
+
+    def assert_passes(self, root):
+        res = self.check(root)
+        self.assertEqual(res.returncode, 0, res.stdout)
+        return res
 
     def assert_error(self, root, fragment):
         res = self.check(root)
         self.assertEqual(res.returncode, 1, res.stdout)
         self.assertIn(fragment, res.stdout)
 
+    def design(self, scope):
+        return {"core/design.md": f"# Core\n\n## Features\n- [log](../docs/features/log/requirements.md){scope}\n"}
+
     def test_valid_tree_passes(self):
-        res = self.check(self.tree())
-        self.assertEqual(res.returncode, 0, res.stdout)
-        self.assertIn("0 errors, 0 warnings", res.stdout)
+        self.assertIn("0 errors, 0 warnings", self.assert_passes(self.tree()).stdout)
 
-    def test_undefined_id(self):
-        root = self.tree({"docs/features/x/requirements.md": "# x\n\nConstraints: [SYS-99](../../requirements.md)\n"})
-        self.assert_error(root, "SYS-99 is not defined")
+    def test_hyphenated_criterion_ids(self):
+        self.assert_passes(self.tree({
+            "docs/features/log-action/requirements.md": "### Requirement 1: Tap\n1. LOG-ACTION-01: THE app SHALL x.\n",
+            "android/src/Test.kt": "// verifies LOG-ACTION-01\n",
+        }))
 
-    def test_duplicate_id(self):
-        root = self.tree({"docs/features/x/requirements.md": """
-            | ID | Requirement | Why |
-            |---|---|---|
-            | LOG-01 | Again. | [SYS-01](../../requirements.md) |
-        """})
-        self.assert_error(root, "duplicate ID LOG-01")
+    def test_duplicate_criterion(self):
+        root = self.tree({"docs/features/other/requirements.md": "### Requirement 1: Again\n1. LOG-01: THE app SHALL y.\n"})
+        self.assert_error(root, "duplicate criterion LOG-01 (first at docs/features/log/requirements.md:12)")
 
-    def test_wrong_link_target(self):
-        root = self.tree({"docs/features/x/requirements.md": "# x\n\nConstraints: [SYS-01](../../roadmap.md)\n",
-                          "docs/roadmap.md": "# Roadmap\n"})
-        self.assert_error(root, "link for SYS-01 should point to docs/requirements.md")
-
-    def test_bare_id_in_prose(self):
-        root = self.tree({"docs/roadmap.md": "# Roadmap\n\nSee SYS-01 for details.\n"})
-        self.assert_error(root, "bare ID SYS-01")
-
-    def test_decision_link_title_must_match_heading(self):
-        root = self.tree({"docs/features/x/requirements.md":
-                          "# x\n\nConstraints:\n- [DEC-001: Old name](../../decisions/001-first.md)\n"})
-        self.assert_error(root, 'link title for DEC-001 should be "First decision"')
-
-    def test_only_decisions_have_titles(self):
-        root = self.tree({"docs/features/x/requirements.md":
-                          "# x\n\nConstraints:\n- [SYS-01: Record taps](../../requirements.md)\n"})
-        self.assert_error(root, "only decisions have titles: cite SYS-01 as [SYS-01](...)")
-
-    def test_broken_link(self):
-        root = self.tree({"docs/roadmap.md": "# Roadmap\n\n[missing](features/nope/requirements.md)\n"})
-        self.assert_error(root, "broken link: features/nope/requirements.md")
-
-    def test_superseded_decision_citation(self):
-        root = self.tree({
-            "docs/decisions/001-first.md": "# DEC-001: First\n\n- **Status:** superseded by [DEC-002](002-second.md)\n",
-            "docs/decisions/002-second.md": "# DEC-002: Second\n\n- **Status:** accepted\n\nReplaces [DEC-001](001-first.md).\n",
-        })
-        res = self.check(root)
-        self.assertEqual(res.returncode, 1)
-        self.assertIn("docs/features/log/requirements.md:5: error: DEC-001 is superseded by DEC-002", res.stdout)
-        self.assertNotIn("docs/decisions/002-second.md", res.stdout)  # decisions may cite history
-
-    def test_decision_file_number_mismatch(self):
-        root = self.tree({"docs/decisions/002-other.md": "# DEC-003: Other\n\n- **Status:** accepted\n"})
-        self.assert_error(root, "DEC-003 doesn't match the file number 002")
-
-    def test_decision_without_status(self):
-        root = self.tree({"docs/decisions/002-other.md": "# DEC-002: Other\n\nNo status here.\n"})
-        self.assert_error(root, "decision has no Status line")
-
-    def test_decision_invalid_status(self):
-        root = self.tree({"docs/decisions/002-other.md": "# DEC-002: Other\n\n- **Status:** maybe\n"})
-        self.assert_error(root, 'invalid Status "maybe"')
-
-    def test_component_doc_must_cite_features(self):
-        root = self.tree({"core/design.md": "# Core\n\n## Constraints\n- [DEC-001](../docs/decisions/001-first.md)\n"})
-        self.assert_error(root, "component docs cite features, not DEC-001")
-
-    def test_mermaid_ids_are_checked_and_may_be_bare(self):
-        ok = self.check(self.tree())
-        self.assertEqual(ok.returncode, 0, ok.stdout)
-        root = self.tree({"docs/architecture.md": "# A\n\n```mermaid\nflowchart LR\n  %% DEC-009\n  a --> b\n```\n"})
-        self.assert_error(root, "DEC-009 is not defined")
-
-    def test_code_blocks_and_inline_code_are_ignored(self):
-        root = self.tree({"docs/roadmap.md": "# Roadmap\n\nFormat: `[SYS-77](x.md)`\n\n```text\nSYS-88 and [DEC-099](nope.md)\n```\n"})
-        res = self.check(root)
-        self.assertEqual(res.returncode, 0, res.stdout)
-
-    def test_readme_and_ideas_are_ignored(self):
-        root = self.tree({"README.md": "SYS-99 [x](nowhere.md)\n", "core/README.md": "DEC-999\n",
-                          "docs/ideas.md": "SYS-98 [y](nowhere.md)\n"})
-        res = self.check(root)
-        self.assertEqual(res.returncode, 0, res.stdout)
-
-    def test_unknown_prefix_is_not_an_id(self):
-        root = self.tree({"docs/roadmap.md": "# Roadmap\n\nHashes use SHA-256 and UTF-8.\n"})
-        self.assertEqual(self.check(root).returncode, 0)
+    def test_verifies_must_name_a_criterion(self):
+        for tag in ("LOG-03", "SYS-01"):
+            with self.subTest(tag=tag):
+                self.assert_error(self.tree({"android/src/Test.kt": f"// verifies {tag}\n"}),
+                                  f"{tag} is not a feature criterion")
 
     def test_missing_verifies_warns_only(self):
-        root = self.tree(drop=("core/src/lib.rs",))
-        res = self.check(root)
-        self.assertEqual(res.returncode, 0, res.stdout)
-        self.assertIn("warning: LOG-01 has no `verifies` tag", res.stdout)
+        res = self.assert_passes(self.tree({"core/src/lib.rs": "// verifies LOG-01\n"}))
+        self.assertIn("docs/features/log/requirements.md:18: warning: LOG-02 has no `verifies` tag", res.stdout)
 
-    def test_verifies_unknown_id(self):
-        root = self.tree({"android/src/Test.kt": "// verifies LOG-01, LOG-02\n"})
-        self.assert_error(root, "LOG-02 is not defined")
+    def test_foundation_only_design_passes(self):
+        self.assert_passes(self.tree({"core/design.md": "# Core\n\n## Foundation\nA skeleton.\n\n## Features\nNone designed yet.\n"},
+                                     drop=("core/src/lib.rs",)))
 
-    def test_d2_diagram_freshness(self):
-        root = self.tree({
-            "docs/diagrams/styles.d2": "classes: {planned: {style.stroke-dash: 4}}\n",
-            "docs/diagrams/arch.d2": "...@styles\n# DEC-001\na -> b\n",
-        })
-        self.assert_error(root, "diagram not rendered")
-        stamp = trace.d2_sources_hash(root, "docs/diagrams/arch.d2")
-        (root / "docs/diagrams/arch.svg").write_text(f"<svg/>\n<!-- d2-sources-sha256: {stamp} -->\n")
-        self.assertEqual(self.check(root).returncode, 0)
-        (root / "docs/diagrams/styles.d2").write_text("classes: {planned: {style.stroke-dash: 6}}\n")
-        self.assert_error(root, "rendered SVG is out of date")
+    def test_reference_to_missing_feature(self):
+        root = self.tree({"core/design.md": "# Core\n\n- [nope](../docs/features/nope/requirements.md): ALL\n"})
+        self.assert_error(root, "core/design.md:3: error: no such feature: nope")
 
-    def test_d2_ids_are_checked(self):
-        root = self.tree({"docs/diagrams/arch.d2": "# DEC-042\na -> b\n"})
-        self.assert_error(root, "DEC-042 is not defined")
+    def test_scope_is_required(self):
+        for scope in ("", ": all", ": 1 and 2", ": ALL EXCEPT", ": ALL, 2"):
+            with self.subTest(scope=scope):
+                self.assert_error(self.tree(self.design(scope)), "say which requirements of log this implements")
+
+    def test_valid_scopes(self):
+        for scope in (": ALL", ": 1", ": 1, 2", ": ALL EXCEPT 2", ": ALL EXCEPT 1,2"):
+            with self.subTest(scope=scope):
+                self.assert_passes(self.tree(self.design(scope)))
+
+    def test_unknown_requirement_number(self):
+        for scope in (": 3", ": 1, 3", ": ALL EXCEPT 3"):
+            with self.subTest(scope=scope):
+                self.assert_error(self.tree(self.design(scope)), "core/design.md:4: error: log has no Requirement 3")
+
+    def test_everything_else_is_ignored(self):
+        self.assert_passes(self.tree({
+            "docs/requirements.md": "| SYS-01 | The system shall record taps. |\n",
+            "docs/decisions/001-x.md": "# DEC-001: X\n\nSee SYS-99 and [gone](nowhere.md).\n",
+            "docs/features/log/design.md": "# log design\n\nPer SYS-01 and [DEC-001](../../decisions/001-x.md).\n",
+            "AGENTS.md": "Tests carry `// verifies LOG-99`.\n",
+            "scripts/helper.py": "# verifies NOPE-1\n",
+            "core/target/gen.rs": "// verifies NOPE-2\n",
+        }))
 
     def broken(self):
-        return self.tree({"docs/roadmap.md": "# Roadmap\n\n[SYS-99](requirements.md)\n"})
+        return self.tree({"android/src/Test.kt": "// verifies LOG-99\n"})
 
     def test_hook_post_tool_use_reports_as_context(self):
         res = self.run_trace(self.broken(), "check", "--hook",
@@ -220,16 +145,15 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0)
         out = json.loads(res.stdout)["hookSpecificOutput"]
         self.assertEqual(out["hookEventName"], "PostToolUse")
-        self.assertIn("SYS-99 is not defined", out["additionalContext"])
+        self.assertIn("LOG-99 is not a feature criterion", out["additionalContext"])
 
     def test_hook_stop_blocks_once(self):
         root = self.broken()
         res = self.run_trace(root, "check", "--hook", stdin=json.dumps({"hook_event_name": "Stop", "stop_hook_active": False}))
         self.assertEqual(res.returncode, 2)
-        self.assertIn("SYS-99 is not defined", res.stderr)
+        self.assertIn("LOG-99 is not a feature criterion", res.stderr)
         res = self.run_trace(root, "check", "--hook", stdin=json.dumps({"hook_event_name": "Stop", "stop_hook_active": True}))
-        self.assertEqual(res.returncode, 0)
-        self.assertEqual(res.stdout, "")
+        self.assertEqual((res.returncode, res.stdout), (0, ""))
 
     def test_hook_silent_when_clean(self):
         res = self.run_trace(self.tree(), "check", "--hook", stdin=json.dumps({"hook_event_name": "Stop"}))
